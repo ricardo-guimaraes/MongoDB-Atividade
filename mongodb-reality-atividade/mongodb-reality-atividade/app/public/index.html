@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <title>Votação do Reality</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 24px; line-height: 1.4; }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    select, button { font-size: 16px; padding: 8px 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .muted { color: #666; font-size: 14px; }
+    .divider { height: 1px; background: #eee; margin: 20px 0; }
+  </style>
+</head>
+<body>
+  <h1>Votação do Reality</h1>
+
+  <div class="row">
+    <label for="selectReality"><strong>Escolha o reality:</strong></label>
+    <select id="selectReality">
+      <option value="">Carregando...</option>
+    </select>
+    <button id="btnAtualizar">Atualizar gráfico</button>
+  </div>
+
+  <div id="participantesArea">
+    <p class="muted">Selecione um reality para ver os participantes.</p>
+  </div>
+
+  <div class="divider"></div>
+
+  <h2>Gráfico de Votos</h2>
+  <canvas id="chart" width="900" height="380"></canvas>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    const realitySelect = document.getElementById('selectReality');
+    const btnAtualizar = document.getElementById('btnAtualizar');
+    const participantesArea = document.getElementById('participantesArea');
+    const chartCanvas = document.getElementById('chart');
+    let chart;
+    let participantesCache = []; // [{_id, nome}] do reality atual
+    let realityAtual = null;
+
+    // 1) Carregar lista de realities no <select>
+    async function carregarRealities() {
+      const res = await fetch('/realities');
+      const realities = await res.json();
+      realitySelect.innerHTML = '<option value="">Selecione...</option>';
+      for (const r of realities) {
+        const opt = document.createElement('option');
+        opt.value = r._id; // ObjectId (string)
+        opt.textContent = r.nome;
+        realitySelect.appendChild(opt);
+      }
+      // seleciona automaticamente o primeiro (opcional)
+      if (realities.length) {
+        realitySelect.value = realities[0]._id;
+        await onTrocaReality();
+      }
+    }
+
+    // 2) Quando escolher um reality, carrega os participantes desse reality
+    async function onTrocaReality() {
+      const id = realitySelect.value;
+      if (!id) {
+        participantesArea.innerHTML = '<p class="muted">Selecione um reality para ver os participantes.</p>';
+        participantesCache = [];
+        realityAtual = null;
+        atualizarGrafico([]); // limpa gráfico
+        return;
+      }
+      realityAtual = id;
+      const res = await fetch(`/realities/${id}/participants`);
+      participantesCache = await res.json();
+      renderParticipantes();
+      await atualizarGraficoPorReality(id);
+    }
+
+    // 3) Renderizar cartões de participantes com botão "Votar"
+    function renderParticipantes() {
+      if (!participantesCache.length) {
+        participantesArea.innerHTML = '<p class="muted">Sem participantes.</p>';
+        return;
+      }
+      const grid = document.createElement('div');
+      grid.className = 'grid';
+      participantesCache.forEach(p => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <h3>${p.nome}</h3>
+          <p class="muted">ID: ${p._id}</p>
+          <button data-id="${p._id}">Votar</button>
+        `;
+        grid.appendChild(card);
+      });
+      participantesArea.innerHTML = '';
+      participantesArea.appendChild(grid);
+
+      // add listeners dos botões
+      participantesArea.querySelectorAll('button[data-id]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await votar(btn.getAttribute('data-id'));
+        });
+      });
+    }
+
+    // 4) Enviar voto
+    async function votar(participanteId) {
+      if (!realityAtual) return;
+      await fetch('/voto', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          reality_id: realityAtual,
+          participante_id: participanteId
+        })
+      });
+      await atualizarGraficoPorReality(realityAtual);
+    }
+
+    // 5) Buscar votos e atualizar gráfico
+    async function atualizarGraficoPorReality(realityId) {
+      const res = await fetch(`/votos/${realityId}`);
+      const data = await res.json(); // [{participante_id, qtde}]
+      // mapeia ids -> nomes a partir do cache
+      const nomePorId = Object.fromEntries(participantesCache.map(p => [p._id, p.nome]));
+      const labels = data.map(d => nomePorId[d.participante_id] || d.participante_id);
+      const valores = data.map(d => d.qtde);
+      atualizarGrafico([{ labels, valores }]);
+    }
+
+    function atualizarGrafico(series) {
+      const labels = series[0]?.labels || [];
+      const dataVals = series[0]?.valores || [];
+      if (chart) chart.destroy();
+      chart = new Chart(chartCanvas, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{ label: 'Votos', data: dataVals }]
+        }
+      });
+    }
+
+    // Eventos
+    realitySelect.addEventListener('change', onTrocaReality);
+    btnAtualizar.addEventListener('click', async () => {
+      if (realityAtual) await atualizarGraficoPorReality(realityAtual);
+    });
+
+    // Boot
+    carregarRealities();
+  </script>
+</body>
+</html>
